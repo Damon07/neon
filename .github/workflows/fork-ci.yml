@@ -1,0 +1,77 @@
+name: Neon Fork CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    # A push already tests branches hosted in this fork.
+    if: github.event.repository.fork && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      BUILD_TYPE: debug
+      DEFAULT_PG_VERSION: '17'
+      CFLAGS: -g0
+      CARGO_BUILD_JOBS: '2'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Check out the pinned PostgreSQL revisions
+        run: |
+          # The relative URLs in .gitmodules would resolve to the fork owner's namespace.
+          for version in v14 v15 v16 v17; do
+            git config "submodule.vendor/postgres-${version}.url" https://github.com/neondatabase/postgres.git
+          done
+          git submodule update --init --recursive --depth 1 --jobs 4
+
+      - name: Install build and test dependencies
+        run: |
+          # Reclaim space from the hosted runner's preinstalled Android SDK.
+          sudo rm -rf /usr/local/lib/android
+          df -h .
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            build-essential libtool libreadline-dev zlib1g-dev flex bison libseccomp-dev \
+            libssl-dev clang libclang-dev pkg-config libpq-dev cmake postgresql-client \
+            protobuf-compiler libprotobuf-dev libcurl4-openssl-dev openssl lsof libicu-dev
+          rustup show active-toolchain
+          pipx install 'poetry==2.1.3'
+          poetry install --only main --no-root --no-interaction
+
+      - name: Build PostgreSQL 17 and install binding headers
+        run: |
+          # postgres_ffi generates bindings for all supported versions, and
+          # walproposer-lib also builds PostgreSQL 17 and the Neon extensions.
+          make -s -j "$(nproc)" walproposer-lib \
+            postgres-headers-install-v14 postgres-headers-install-v15 postgres-headers-install-v16
+
+      - name: Build Neon
+        run: |
+          cargo build --locked --features testing \
+            --bin neon_local --bin pageserver --bin safekeeper --bin storage_controller \
+            --bin storage_broker --bin compute_ctl --bin endpoint_storage
+
+      - name: Run Rust unit tests
+        run: cargo test --locked -p postgres_ffi -p utils --features utils/testing --lib
+
+      - name: Run PostgreSQL 17 regression smoke tests
+        run: |
+          ./scripts/pytest -v \
+            test_runner/regress/test_postgres_version.py \
+            test_runner/regress/test_createdropdb.py::test_createdb
