@@ -60,20 +60,41 @@ jobs:
           make -s -j "$(nproc)" PG_CFLAGS='-fsigned-char -O0 -g0' CARGO_BUILD_FLAGS=--locked walproposer-lib \
             postgres-headers-install-v14 postgres-headers-install-v15 postgres-headers-install-v16
 
+      - name: Build PostgreSQL regression test tools
+        run: |
+          make -s -j "$(nproc)" -C build/v17/src/test/regress all
+          make -s -j "$(nproc)" -C build/v17/src/test/isolation all
+
       - name: Build Neon
         run: |
           cargo build --locked --features testing \
             --bin neon_local --bin pageserver --bin safekeeper --bin storage_controller \
-            --bin storage_broker --bin compute_ctl --bin endpoint_storage
+            --bin storage_broker --bin compute_ctl --bin endpoint_storage --bin storage_scrubber
 
       - name: Run Rust unit tests
         run: cargo test --locked -p postgres_ffi -p utils --features utils/testing --lib
 
       - name: Run PostgreSQL 17 regression tests
         run: |
-          ./scripts/pytest -v \
+          ./scripts/pytest -v --durations=10 \
             test_runner/regress/test_postgres_version.py \
             test_runner/regress/test_createdropdb.py::test_createdb \
             test_runner/regress/test_tenants.py::test_tenants_normal_work \
             test_runner/regress/test_pitr_gc.py::test_pitr_gc \
-            test_runner/regress/test_safekeeper_migration.py::test_safekeeper_migration_simple
+            test_runner/regress/test_safekeeper_migration.py::test_safekeeper_migration_simple \
+            test_runner/regress/test_pageserver_restart.py::test_pageserver_restart \
+            test_runner/regress/test_sharding.py::test_sharding_split_unsharded \
+            test_runner/regress/test_logical_replication.py::test_logical_replication \
+            test_runner/regress/test_fullbackup.py::test_fullbackup \
+            test_runner/regress/test_tenant_delete.py::test_tenant_delete_smoke \
+            test_runner/regress/test_storage_controller.py::test_storage_controller_restart \
+            test_runner/regress/test_sharding.py::test_sharding_smoke \
+            test_runner/regress/test_pg_regress.py::test_pg_regress \
+            test_runner/regress/test_pg_regress.py::test_isolation
+
+      - name: Show PostgreSQL regression diffs
+        if: failure()
+        run: |
+          if [ -d test_output ]; then
+            find test_output -type f -name regression.diffs -print -exec cat {} +
+          fi
