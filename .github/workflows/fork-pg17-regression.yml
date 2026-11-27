@@ -56,8 +56,9 @@ jobs:
 
       - name: Build PostgreSQL and its regression tools
         run: |
-          make -s -j "$(nproc)" PG_CFLAGS='-fsigned-char -O0 -g0' CARGO_BUILD_FLAGS=--locked walproposer-lib \
-            postgres-headers-install-v14 postgres-headers-install-v15 postgres-headers-install-v16
+          # The Pageserver throttling test explicitly creates a PG16 timeline.
+          make -s -j "$(nproc)" PG_CFLAGS='-fsigned-char -O0 -g0' CARGO_BUILD_FLAGS=--locked \
+            walproposer-lib neon-pg-ext-v16 postgres-headers-install-v14 postgres-headers-install-v15
           make -s -j "$(nproc)" -C build/v17/src/test/regress all
           make -s -j "$(nproc)" -C build/v17/src/test/isolation all
 
@@ -69,7 +70,7 @@ jobs:
           mapfile -t neon_bins < <(find target/debug -maxdepth 1 -type f -executable -print | sort)
           test -x target/debug/pageserver
           tar -I 'zstd -3 -T2' -cf "$RUNNER_TEMP/pg17-test-distribution.tar.zst" \
-            pg_install/v17 \
+            pg_install/v16 pg_install/v17 \
             build/v17/src/test/regress/pg_regress \
             build/v17/src/test/regress/*.so \
             build/v17/src/test/isolation/isolationtester \
@@ -128,7 +129,7 @@ jobs:
             pg-sql) tests=("$pg_regress_file::test_pg_regress") ;;
             pg-isolation) tests=("$pg_regress_file::test_isolation") ;;
             *)
-              mapfile -t tests < <(find test_runner/regress -name 'test_*.py' -type f | LC_ALL=C sort |
+              mapfile -t tests < <(find test_runner/regress -type f \( -name 'test_*.py' -o -name '*_test.py' \) | LC_ALL=C sort |
                 awk -v shard="$REGRESSION_SHARD" '(NR - 1) % 8 == shard')
               test "${#tests[@]}" -gt 0
               tests+=("--deselect=$pg_regress_file::test_pg_regress" "--deselect=$pg_regress_file::test_isolation")
