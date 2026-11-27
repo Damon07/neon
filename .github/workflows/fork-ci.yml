@@ -69,8 +69,11 @@ jobs:
       - name: Run Rust unit tests
         run: cargo test --locked -p postgres_ffi -p utils --features utils/testing --lib
 
-      - name: Run PostgreSQL 17 regression smoke tests
+      - name: Run PostgreSQL 17 regression tests
         run: |
           ./scripts/pytest -v \
             test_runner/regress/test_postgres_version.py \
-            test_runner/regress/test_createdropdb.py::test_createdb
+            test_runner/regress/test_createdropdb.py::test_createdb \
+            test_runner/regress/test_tenants.py::test_tenants_normal_work \
+            test_runner/regress/test_pitr_gc.py::test_pitr_gc \
+            test_runner/regress/test_safekeeper_migration.py::test_safekeeper_migration_simple
