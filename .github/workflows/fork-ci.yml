@@ -23,12 +23,11 @@ jobs:
     env:
       BUILD_TYPE: debug
       DEFAULT_PG_VERSION: '17'
-      CFLAGS: -g0
       CARGO_BUILD_JOBS: '2'
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -58,7 +57,7 @@ jobs:
         run: |
           # postgres_ffi generates bindings for all supported versions, and
           # walproposer-lib also builds PostgreSQL 17 and the Neon extensions.
-          make -s -j "$(nproc)" walproposer-lib \
+          make -s -j "$(nproc)" PG_CFLAGS='-fsigned-char -O0 -g0' CARGO_BUILD_FLAGS=--locked walproposer-lib \
             postgres-headers-install-v14 postgres-headers-install-v15 postgres-headers-install-v16
 
       - name: Build Neon
