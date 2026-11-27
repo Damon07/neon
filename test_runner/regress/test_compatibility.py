@@ -530,6 +530,7 @@ def test_historic_storage_formats(
         pytest.skip(f"Dataset {dataset} is for different PG version, skipping")
 
     with closing(requests.get(dataset.url, stream=True)) as r:
+        r.raise_for_status()
         unzstd = zstandard.ZstdDecompressor()
         with unzstd.stream_reader(r.raw) as stream:
             with tarfile.open(mode="r|", fileobj=stream) as tf:

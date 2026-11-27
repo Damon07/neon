@@ -9,6 +9,7 @@ use std::mem::replace;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::{io::AsyncReadExt, select, spawn};
+use tokio_postgres::error::SqlState;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info};
 
@@ -57,16 +58,15 @@ impl ComputeNode {
     /// If there is a prewarm request ongoing, return `false`, `true` otherwise.
     /// Has a failpoint "compute-prewarm"
     pub fn prewarm_lfc(self: &Arc<Self>, from_endpoint: Option<String>) -> bool {
-        let token: CancellationToken;
-        {
+        let token = {
             let state = &mut self.state.lock().unwrap();
-            token = state.lfc_prewarm_token.clone();
-            if let LfcPrewarmState::Prewarming =
-                replace(&mut state.lfc_prewarm_state, LfcPrewarmState::Prewarming)
-            {
+            if matches!(state.lfc_prewarm_state, LfcPrewarmState::Prewarming) {
                 return false;
             }
-        }
+            state.lfc_prewarm_state = LfcPrewarmState::Prewarming;
+            state.lfc_prewarm_token = CancellationToken::new();
+            state.lfc_prewarm_token.clone()
+        };
         crate::metrics::LFC_PREWARMS.inc();
 
         let this = self.clone();
@@ -81,11 +81,7 @@ impl ComputeNode {
                 }
             };
 
-            let state = &mut this.state.lock().unwrap();
-            if let LfcPrewarmState::Cancelled = prewarm_state {
-                state.lfc_prewarm_token = CancellationToken::new();
-            }
-            state.lfc_prewarm_state = prewarm_state;
+            this.state.lock().unwrap().lfc_prewarm_state = prewarm_state;
         });
         true
     }
@@ -152,18 +148,33 @@ impl ComputeNode {
             .await
             .context("connecting to postgres")?;
         let pg_token = client.cancel_token();
+        let statement = client
+            .prepare("select neon.prewarm_local_cache($1)")
+            .await
+            .context("preparing neon.prewarm_local_cache()")?;
+        if token.is_cancelled() {
+            return Ok(LfcPrewarmState::Cancelled);
+        }
 
         let params: Vec<&(dyn postgres_types::ToSql + Sync)> = vec![&uncompressed];
+        let prewarm = client.query_one(&statement, &params);
+        tokio::pin!(prewarm);
         select! {
-            res = client.query_one("select neon.prewarm_local_cache($1)", &params) => res,
+            biased;
+            res = &mut prewarm => res.context("loading LFC state into postgres")?,
             _ = token.cancelled() => {
-                pg_token.cancel_query(postgres::NoTls).await
-                    .context("cancelling neon.prewarm_local_cache()")?;
-                return Ok(LfcPrewarmState::Cancelled)
+                let cancel_result = pg_token.cancel_query(postgres::NoTls).await;
+                // Wait for Postgres to release the prewarm workers before allowing another prewarm.
+                let prewarm_result = prewarm.await;
+                cancel_result.context("cancelling neon.prewarm_local_cache()")?;
+                if let Err(err) = prewarm_result {
+                    if err.code() != Some(&SqlState::QUERY_CANCELED) {
+                        return Err(err).context("loading LFC state into postgres");
+                    }
+                }
+                return Ok(LfcPrewarmState::Cancelled);
             }
-        }
-        .context("loading LFC state into postgres")
-        .map(|_| ())?;
+        };
         let prewarm_time_ms = now.elapsed().as_millis() as u32;
 
         let row = client
