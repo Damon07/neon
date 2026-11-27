@@ -467,11 +467,13 @@ class HistoricDataSet:
     name: str
     tenant_id: TenantId
     pg_version: PgVersion
-    url: str
+    archive: str | Path
 
     def __str__(self):
         return self.name
 
+
+HISTORIC_STORAGE_FIXTURES = Path(__file__).parent.parent / "fixtures" / "historic_storage"
 
 HISTORIC_DATA_SETS = [
     # From before we enabled image layer compression.
@@ -484,19 +486,20 @@ HISTORIC_DATA_SETS = [
         "https://neon-github-public-dev.s3.eu-central-1.amazonaws.com/compatibility-data-snapshots/2024-07-18-pgv16.tar.zst",
     ),
     # This dataset created on a pageserver running modern code at time of capture, but configured with no generation.  This
-    # is our regression test that we can load data written without generations in layer file names & indices
+    # is our regression test that we can load data written without generations in layer file names & indices.
+    # The bundled snapshot was regenerated with Neon at 8f651f958278b043a2d46aed9b1722430e452373.
     HistoricDataSet(
         "2025-02-07-nogenerations",
         TenantId("e1411ca6562d6ff62419f693a5695d67"),
         PgVersion.V17,
-        "https://neon-github-public-dev.s3.eu-central-1.amazonaws.com/compatibility-data-snapshots/2025-02-07-pgv17-nogenerations.tar.zst",
+        HISTORIC_STORAGE_FIXTURES / "2025-02-07-nogenerations.tar.zst",
     ),
-    # Tenant manifest v1.
+    # Tenant manifest v1, regenerated with Neon at d177654e5f310da5d7068464663c4dbac5a2f276.
     HistoricDataSet(
         "2025-04-08-tenant-manifest-v1",
         TenantId("c547c28588abf1d7b7139ff1f1158345"),
         PgVersion.V17,
-        "https://neon-github-public-dev.s3.eu-central-1.amazonaws.com/compatibility-data-snapshots/2025-04-08-pgv17-tenant-manifest-v1.tar.zst",
+        HISTORIC_STORAGE_FIXTURES / "2025-04-08-tenant-manifest-v1.tar.zst",
     ),
 ]
 
@@ -513,15 +516,13 @@ def test_historic_storage_formats(
     This test is like test_backward_compatibility, but it looks back further to examples of our storage format from long ago.
     """
 
-    ARTIFACT_CACHE_DIR = "./artifact_cache"
-
     import tarfile
-    from contextlib import closing
+    from contextlib import ExitStack
 
     import requests
     import zstandard
 
-    artifact_unpack_path = ARTIFACT_CACHE_DIR / Path("unpacked") / Path(dataset.name)
+    artifact_unpack_path = test_output_dir / "historic-snapshot"
 
     # Note: we assume that when running across a matrix of PG versions, the matrix includes all the versions needed by
     # HISTORIC_DATA_SETS. If we ever remove a PG version from the matrix, then historic datasets built using that version
@@ -529,9 +530,16 @@ def test_historic_storage_formats(
     if pg_version != dataset.pg_version:
         pytest.skip(f"Dataset {dataset} is for different PG version, skipping")
 
-    with closing(requests.get(dataset.url, stream=True)) as r:
+    with ExitStack() as stack:
+        if isinstance(dataset.archive, Path):
+            archive = stack.enter_context(dataset.archive.open("rb"))
+        else:
+            response = stack.enter_context(requests.get(dataset.archive, stream=True))
+            response.raise_for_status()
+            archive = response.raw
+
         unzstd = zstandard.ZstdDecompressor()
-        with unzstd.stream_reader(r.raw) as stream:
+        with unzstd.stream_reader(archive) as stream:
             with tarfile.open(mode="r|", fileobj=stream) as tf:
                 tf.extractall(artifact_unpack_path)
 
