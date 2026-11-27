@@ -57,5 +57,6 @@ def test_pageserver_restarts_under_workload(neon_simple_env: NeonEnv, pg_bin: Pg
     # Finish ingesting the workload and shut down the pageserver while WAL is still available.
     last_flush_lsn_upload(env, endpoint, env.initial_tenant, timeline_id)
     endpoint.stop()
+    env.pageserver.assert_no_metric_errors()
     env.pageserver.snapshot_final_metrics()
     env.pageserver.stop()
